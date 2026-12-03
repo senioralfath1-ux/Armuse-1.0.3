@@ -46,10 +46,9 @@ pub fn apply_patch(track: &mut Value, patch: &Value) {
     if !track_obj.get("custom").map(|v| v.is_object()).unwrap_or(false) {
         track_obj.insert("custom".to_string(), json!({}));
     }
-    let custom = track_obj
-        .get_mut("custom")
-        .and_then(|v| v.as_object_mut())
-        .unwrap();
+    let Some(custom) = track_obj.get_mut("custom").and_then(|v| v.as_object_mut()) else {
+        return;
+    };
 
     if let Some(fields) = patch.get("fields").and_then(|v| v.as_object()) {
         for (k, raw) in fields {

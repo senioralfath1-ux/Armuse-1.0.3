@@ -4,7 +4,7 @@
 
 <div align="center">
 
-# Armuse — Rust Edition (`v1.1.0`)
+# Armuse — Rust Edition (`v1.1.1`)
 
 </div>
 
@@ -16,7 +16,7 @@
 </div>
 
 <p align="center">
-  <a href="https://github.com/senioralfath1-ux/Armuse-1.0.3/releases/tag/v1.1.0"><img src="https://img.shields.io/badge/Release-v1.1.0_(Rust)-orange?style=flat-square" alt="Release v1.1.0"></a>
+  <a href="https://github.com/senioralfath1-ux/Armuse-1.0.3/releases/tag/v1.1.1"><img src="https://img.shields.io/badge/Release-v1.1.1_(Rust)-orange?style=flat-square" alt="Release v1.1.1"></a>
   <img src="https://img.shields.io/badge/Built_with-Tauri_v2_%2B_Rust-dea584?style=flat-square" alt="Tauri v2 + Rust">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Freeware-blue.svg?style=flat-square" alt="License: Freeware"></a>
   <a href="https://saweria.co/alfaathhh"><img src="https://img.shields.io/badge/☕_Saweria-Support-f97316?style=flat-square&logo=buymeacoffee&logoColor=white" alt="Saweria"></a>
@@ -24,21 +24,21 @@
 
 ## Download
 
-Grab **Armuse Rust (`v1.1.0`)** from the [Releases page](https://github.com/senioralfath1-ux/Armuse-1.0.3/releases/tag/v1.1.0) on branch `rust`.
+Grab **Armuse Rust (`v1.1.1`)** from the [Releases page](https://github.com/senioralfath1-ux/Armuse-1.0.3/releases/tag/v1.1.1) on branch `rust`.
 
 | Platform | Installer / Binary | Notes |
 |----------|--------------------|-------|
-| Windows (`x64`) | `Armuse-Rust-Setup-1.1.0.exe` | Full NSIS bundle including `ffmpeg.exe` & `yt-dlp.exe` (`42.49 MiB`) |
+| Windows (`x64`) | `Armuse-Rust-Setup-1.1.1.exe` | Full NSIS bundle including `ffmpeg.exe` & `yt-dlp.exe` (`42.51 MiB`) |
 
 > **Side-by-side coexistence:** Armuse Rust installs as **Armuse Rust** and stores its library/settings in `%APPDATA%\armuse-rust` (separate from Electron `%APPDATA%\armuse`). On first launch, existing Electron JSON/cache data is copied non-destructively if present. If port `4000` is occupied (for example when running Armuse Electron alongside Armuse Rust), the Mobile Companion server automatically falls back to `4001..=4010` (or `ARMUSE_REMOTE_PORT`).
 
-## Electron `v1.0.3` vs Armuse Rust `v1.1.0`
+## Electron `v1.0.3` vs Armuse Rust `v1.1.1`
 
-| Metric | Electron (`v1.0.3`) | Armuse Rust (`v1.1.0`, Tauri v2) | Comparison |
+| Metric | Electron (`v1.0.3`) | Armuse Rust (`v1.1.1`, Tauri v2) | Comparison |
 |--------|---------------------|----------------------------------|------------|
-| Windows NSIS Installer | `144.89 MiB` (`151,923,660` bytes) | `42.49 MiB` (`44,554,078` bytes) | **70.7% smaller** |
-| Main App Executable | `234.86 MiB` (`246,264,832` bytes) | `18.03 MiB` (`18,903,040` bytes) | **92.3% smaller** |
-| Core App + Bundled `ffmpeg` + `yt-dlp` | `467.91 MiB` (`490,635,525` bytes unpacked) | `114.00 MiB` (`119,541,007` bytes sum) | **75.6% smaller** |
+| Windows NSIS Installer | `144.89 MiB` (`151,923,660` bytes) | `42.51 MiB` (`44,578,314` bytes) | **70.7% smaller** |
+| Main App Executable | `234.86 MiB` (`246,264,832` bytes) | `18.13 MiB` (`19,014,656` bytes) | **92.3% smaller** |
+| Core App + Bundled `ffmpeg` + `yt-dlp` | `467.91 MiB` (`490,635,525` bytes unpacked) | `114.11 MiB` (`119,652,623` bytes sum) | **75.6% smaller** |
 | Backend Process RAM (`tasklist`) | `574.16 MiB` total (6 Electron procs, active 493-track session) | `47.13 MiB` Rust backend (`500.03 MiB` incl. 8 new OS WebView2 procs on clean smoke start) | Native Rust host without bundled Chromium |
 
 ## Features
@@ -83,7 +83,7 @@ Open the **iPhone & Mobile** menu in the desktop app and scan the QR code (or na
 
 ## Development
 
-Armuse Rust (`v1.1.0`) is built with **Rust**, **Tauri v2**, **Axum**, **Tokio**, **Lofty**, and the existing vanilla HTML/CSS/JS frontend bridged through [src/tauri-bridge.js](src/tauri-bridge.js).
+Armuse Rust (`v1.1.1`) is built with **Rust**, **Tauri v2**, **Axum**, **Tokio**, **Lofty**, and the existing vanilla HTML/CSS/JS frontend bridged through [src/tauri-bridge.js](src/tauri-bridge.js).
 
 ### Prerequisites
 

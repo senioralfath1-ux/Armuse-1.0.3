@@ -1,8 +1,8 @@
 use serde::Deserialize;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
-use tokio::task::JoinHandle;
 
 const MINI_W: f64 = 480.0;
 const MINI_H: f64 = 112.0;
@@ -68,21 +68,33 @@ impl WindowController {
     }
 
     pub fn is_mini(&self) -> bool {
-        self.inner.lock().unwrap().mini_mode
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).mini_mode
     }
 
     pub fn is_island(&self) -> bool {
-        self.inner.lock().unwrap().island_mode
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).island_mode
     }
 
     fn cancel_anim(&self) {
-        if let Some(h) = self.inner.lock().unwrap().anim_task.take() {
+        if let Some(h) = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .anim_task
+            .take()
+        {
             h.abort();
         }
     }
 
     fn cancel_drag(&self) {
-        if let Some(h) = self.inner.lock().unwrap().drag_task.take() {
+        if let Some(h) = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drag_task
+            .take()
+        {
             h.abort();
         }
     }
@@ -98,18 +110,26 @@ impl WindowController {
 
     fn animate_bounds(
         &self,
+        app: &AppHandle,
         win: WebviewWindow,
         target: Bounds,
         duration_ms: u64,
         spring_overshoot: f64,
-        on_done: Option<Box<dyn FnOnce(&WebviewWindow) + Send>>,
+        on_done: Option<Box<dyn FnOnce(&WebviewWindow) + Send + 'static>>,
     ) {
         self.cancel_anim();
         let Some(start) = get_bounds(&win) else {
+            if let Some(cb) = on_done {
+                let app_cb = app.clone();
+                let win_cb = win.clone();
+                let _ = app_cb.run_on_main_thread(move || cb(&win_cb));
+            }
             return;
         };
         let inner_arc = self.inner.clone();
-        let handle = tokio::spawn(async move {
+        let app_c = app.clone();
+        let mut on_done_opt = on_done;
+        let handle = tauri::async_runtime::spawn(async move {
             let t0 = Instant::now();
             let dur = Duration::from_millis(duration_ms.max(1));
             loop {
@@ -123,6 +143,18 @@ impl WindowController {
                     1.0 - (1.0 - t).powf(4.2)
                 };
 
+                if t >= 1.0 {
+                    let win_end = win.clone();
+                    let cb_opt = on_done_opt.take();
+                    let _ = app_c.run_on_main_thread(move || {
+                        set_bounds(&win_end, target);
+                        if let Some(cb) = cb_opt {
+                            cb(&win_end);
+                        }
+                    });
+                    break;
+                }
+
                 let bx = (start.x as f64 + (target.x - start.x) as f64 * e).round() as i32;
                 let by = (start.y as f64 + (target.y - start.y) as f64 * e).round() as i32;
                 let bw = (start.width as f64 + (target.width - start.width) as f64 * e)
@@ -132,27 +164,29 @@ impl WindowController {
                     .round()
                     .max(36.0) as i32;
 
-                set_bounds(&win, Bounds {
-                    x: bx,
-                    y: by,
-                    width: bw,
-                    height: bh,
+                let win_step = win.clone();
+                let _ = app_c.run_on_main_thread(move || {
+                    set_bounds(
+                        &win_step,
+                        Bounds {
+                            x: bx,
+                            y: by,
+                            width: bw,
+                            height: bh,
+                        },
+                    );
                 });
 
-                if t >= 1.0 {
-                    set_bounds(&win, target);
-                    if let Some(cb) = on_done {
-                        cb(&win);
-                    }
-                    break;
-                }
                 tokio::time::sleep(Duration::from_millis(16)).await;
             }
             if let Ok(mut g) = inner_arc.lock() {
                 g.anim_task = None;
             }
         });
-        self.inner.lock().unwrap().anim_task = Some(handle);
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .anim_task = Some(handle);
     }
 
     pub fn enter_mini(&self, app: &AppHandle, origin: Option<Origin>) {
@@ -160,7 +194,7 @@ impl WindowController {
             return;
         };
         let (was_mini, was_island, saved) = {
-            let g = self.inner.lock().unwrap();
+            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             (g.mini_mode, g.island_mode, g.saved_bounds)
         };
         if was_mini && !was_island {
@@ -175,7 +209,7 @@ impl WindowController {
         }
 
         {
-            let mut g = self.inner.lock().unwrap();
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             g.saved_bounds = new_saved;
             g.mini_mode = true;
             g.island_mode = false;
@@ -199,7 +233,7 @@ impl WindowController {
         let mh = (MINI_H * wa.scale).round() as i32;
         let pad = (16.0 * wa.scale).round() as i32;
 
-        let (mut x, mut y) = if let Some(orig) = origin {
+        let (mut x, mut y) = if let Some(orig) = origin.filter(|o| o.x.is_finite() && o.y.is_finite()) {
             let ox = (orig.x * wa.scale).round() as i32;
             let oy = (orig.y * wa.scale).round() as i32;
             (ox - mw / 2, oy - mh / 2)
@@ -211,6 +245,7 @@ impl WindowController {
         y = y.max(wa.y).min(wa.y + wa.height - mh);
 
         self.animate_bounds(
+            app,
             win,
             Bounds {
                 x,
@@ -221,6 +256,7 @@ impl WindowController {
             290,
             0.32,
             Some(Box::new(|w| {
+                Self::set_compact_min_size(w, true);
                 let _ = w.set_always_on_top(true);
             })),
         );
@@ -232,7 +268,7 @@ impl WindowController {
         };
         let extra_logical = if open { MINI_MENU_EXTRA as i32 } else { 0 };
         let (is_mini, is_island, cur_extra) = {
-            let g = self.inner.lock().unwrap();
+            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             (g.mini_mode, g.island_mode, g.mini_extra)
         };
         if !is_mini || is_island || extra_logical == cur_extra {
@@ -249,8 +285,12 @@ impl WindowController {
         let height = wanted.min(max_height);
         let y = (b.y + b.height) - height;
 
-        self.inner.lock().unwrap().mini_extra = extra_logical;
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .mini_extra = extra_logical;
         self.animate_bounds(
+            app,
             win,
             Bounds {
                 x: b.x,
@@ -301,7 +341,7 @@ impl WindowController {
             return;
         };
         let (was_mini, was_island, saved) = {
-            let g = self.inner.lock().unwrap();
+            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             (g.mini_mode, g.island_mode, g.saved_bounds)
         };
         if was_island {
@@ -316,7 +356,7 @@ impl WindowController {
         }
 
         {
-            let mut g = self.inner.lock().unwrap();
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             g.saved_bounds = new_saved;
             g.mini_mode = false;
             g.island_mode = true;
@@ -333,11 +373,13 @@ impl WindowController {
 
         let target = Self::compute_island_bounds(&win, new_saved, false);
         self.animate_bounds(
+            app,
             win,
             target,
             310,
             0.42,
             Some(Box::new(|w| {
+                Self::set_compact_min_size(w, true);
                 let _ = w.set_always_on_top(true);
             })),
         );
@@ -348,7 +390,7 @@ impl WindowController {
             return;
         };
         let (is_island, cur_exp, docked) = {
-            let mut g = self.inner.lock().unwrap();
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if !g.island_mode || g.island_expanded == expanded {
                 return;
             }
@@ -390,6 +432,7 @@ impl WindowController {
         };
 
         self.animate_bounds(
+            app,
             win,
             Bounds {
                 x,
@@ -408,7 +451,7 @@ impl WindowController {
             return;
         };
         let saved = {
-            let mut g = self.inner.lock().unwrap();
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if !g.mini_mode && !g.island_mode {
                 return;
             }
@@ -431,6 +474,7 @@ impl WindowController {
         });
 
         self.animate_bounds(
+            app,
             win,
             target,
             300,
@@ -462,7 +506,7 @@ impl WindowController {
         let inner_arc = self.inner.clone();
         let app_c = app.clone();
 
-        let handle = tokio::spawn(async move {
+        let handle = tauri::async_runtime::spawn(async move {
             let start_t = Instant::now();
             loop {
                 if start_t.elapsed() > Duration::from_secs(10) || !is_left_button_down() {
@@ -477,18 +521,21 @@ impl WindowController {
                 nx = nx.max(wa.x).min(wa.x + wa.width - start_b.width);
                 ny = ny.max(wa.y).min(wa.y + wa.height - start_b.height);
 
-                set_bounds(
-                    &win,
-                    Bounds {
-                        x: nx,
-                        y: ny,
-                        width: start_b.width,
-                        height: start_b.height,
-                    },
-                );
+                let win_step = win.clone();
+                let _ = app_c.run_on_main_thread(move || {
+                    set_bounds(
+                        &win_step,
+                        Bounds {
+                            x: nx,
+                            y: ny,
+                            width: start_b.width,
+                            height: start_b.height,
+                        },
+                    );
+                });
 
                 let dock_change = {
-                    let mut g = inner_arc.lock().unwrap();
+                    let mut g = inner_arc.lock().unwrap_or_else(|e| e.into_inner());
                     if g.island_mode {
                         let threshold = (10.0 * wa.scale).round() as i32;
                         let docked_now = ny <= wa.y + threshold;
@@ -513,7 +560,10 @@ impl WindowController {
             }
         });
 
-        self.inner.lock().unwrap().drag_task = Some(handle);
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drag_task = Some(handle);
     }
 
     pub fn stop_custom_drag(&self, app: &AppHandle) {
@@ -523,7 +573,7 @@ impl WindowController {
         };
 
         let (is_island, is_mini) = {
-            let g = self.inner.lock().unwrap();
+            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             (g.island_mode, g.mini_mode)
         };
 
@@ -534,10 +584,14 @@ impl WindowController {
             let wa = work_area_for_point(&win, cur.x + cur.width / 2, cur.y);
             let snap = (14.0 * wa.scale).round() as i32;
             if cur.y <= wa.y + snap {
-                self.inner.lock().unwrap().island_docked = true;
+                self.inner
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .island_docked = true;
                 let _ = app.emit("win:island-dock", true);
                 if cur.y != wa.y {
                     self.animate_bounds(
+                        app,
                         win,
                         Bounds {
                             x: cur.x,
@@ -551,12 +605,18 @@ impl WindowController {
                     );
                 }
             } else {
-                self.inner.lock().unwrap().island_docked = false;
+                self.inner
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .island_docked = false;
                 let _ = app.emit("win:island-dock", false);
             }
         } else if !is_mini {
             let b = get_bounds(&win);
-            self.inner.lock().unwrap().saved_bounds = b;
+            self.inner
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .saved_bounds = b;
         }
     }
 }
@@ -574,7 +634,7 @@ fn get_bounds(win: &WebviewWindow) -> Option<Bounds> {
         bottom: 0,
     };
     let ok = unsafe { GetWindowRect(hwnd.0 as _, &mut rect) };
-    if ok == 0 {
+    if ok == 0 || (rect.left <= -30000 && rect.top <= -30000) {
         return None;
     }
     Some(Bounds {

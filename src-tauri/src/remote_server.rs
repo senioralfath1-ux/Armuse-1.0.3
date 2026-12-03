@@ -98,11 +98,11 @@ impl RemoteServerManager {
     }
 
     pub fn is_running(&self) -> bool {
-        self.inner.lock().unwrap().is_some()
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).is_some()
     }
 
     pub fn get_lan_ips(&self) -> Vec<Value> {
-        let port = *self.port.lock().unwrap();
+        let port = *self.port.lock().unwrap_or_else(|e| e.into_inner());
         let mut list = Vec::new();
 
         if let Ok(ifaces) = local_ip_address::list_afinet_netifas() {
@@ -143,7 +143,7 @@ impl RemoteServerManager {
     }
 
     pub fn get_primary_url(&self) -> String {
-        let port = *self.port.lock().unwrap();
+        let port = *self.port.lock().unwrap_or_else(|e| e.into_inner());
         self.get_lan_ips()
             .first()
             .and_then(|v| v.get("url"))
@@ -168,7 +168,7 @@ impl RemoteServerManager {
     }
 
     pub fn status(&self) -> Value {
-        let port = *self.port.lock().unwrap();
+        let port = *self.port.lock().unwrap_or_else(|e| e.into_inner());
         json!({
             "running": self.is_running(),
             "port": port,
@@ -178,7 +178,7 @@ impl RemoteServerManager {
     }
 
     pub fn status_with_qr(&self) -> Value {
-        let port = *self.port.lock().unwrap();
+        let port = *self.port.lock().unwrap_or_else(|e| e.into_inner());
         json!({
             "running": self.is_running(),
             "port": port,
@@ -212,12 +212,12 @@ impl RemoteServerManager {
         let listener = bound_listener.ok_or(last_err)?;
 
         ctx.port = bound_port;
-        *self.port.lock().unwrap() = bound_port;
+        *self.port.lock().unwrap_or_else(|e| e.into_inner()) = bound_port;
         let (tx, rx) = oneshot::channel::<()>();
 
         let app_router = build_router(ctx);
         {
-            let mut g = self.inner.lock().unwrap();
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             *g = Some(RunningHandle {
                 shutdown: tx,
                 port: bound_port,
@@ -225,12 +225,12 @@ impl RemoteServerManager {
         }
 
         let inner_arc = self.inner.clone();
-        tokio::spawn(async move {
+        tauri::async_runtime::spawn(async move {
             let server = axum::serve(listener, app_router).with_graceful_shutdown(async {
                 let _ = rx.await;
             });
             let _ = server.await;
-            let mut g = inner_arc.lock().unwrap();
+            let mut g = inner_arc.lock().unwrap_or_else(|e| e.into_inner());
             *g = None;
         });
 
@@ -238,7 +238,7 @@ impl RemoteServerManager {
     }
 
     pub async fn stop(&self) -> Value {
-        let handle = self.inner.lock().unwrap().take();
+        let handle = self.inner.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(h) = handle {
             let _ = h.shutdown.send(());
             let _ = h.port;
@@ -392,7 +392,7 @@ async fn api_status(AxumState(ctx): AxumState<RemoteContext>) -> Response {
             "port": ctx.port,
             "primaryUrl": primary_url,
             "trackCount": count,
-            "version": "1.1.0-rust"
+            "version": "1.1.1-rust"
         }),
     )
 }
@@ -743,14 +743,15 @@ async fn api_playlist_add(
             if !pl.get("trackIds").map(|v| v.is_array()).unwrap_or(false) {
                 pl.insert("trackIds".to_string(), json!([]));
             }
-            let arr = pl.get_mut("trackIds").unwrap().as_array_mut().unwrap();
-            let mut set: HashSet<String> = arr
-                .iter()
-                .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                .collect();
-            for tid in ids_to_add {
-                if set.insert(tid.clone()) {
-                    arr.push(json!(tid));
+            if let Some(arr) = pl.get_mut("trackIds").and_then(|v| v.as_array_mut()) {
+                let mut set: HashSet<String> = arr
+                    .iter()
+                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                    .collect();
+                for tid in ids_to_add {
+                    if set.insert(tid.clone()) {
+                        arr.push(json!(tid));
+                    }
                 }
             }
             updated = Some(Value::Object(pl.clone()));

@@ -2,7 +2,7 @@ use serde_json::{json, Map, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
-use tokio::task::JoinHandle;
+use tauri::async_runtime::JoinHandle;
 
 pub fn default_shortcuts() -> Value {
     json!({
@@ -163,7 +163,7 @@ impl JsonStore {
     where
         F: FnOnce(&mut Value) -> R,
     {
-        let mut guard = self.data.write().expect("JsonStore RwLock poisoned");
+        let mut guard = self.data.write().unwrap_or_else(|e| e.into_inner());
         f(&mut guard)
     }
 
@@ -201,15 +201,11 @@ impl JsonStore {
             if let Some(h) = handle_guard.take() {
                 h.abort();
             }
-            if let Ok(rt) = tokio::runtime::Handle::try_current() {
-                let h = rt.spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
-                    let _ = tokio::task::spawn_blocking(move || store.flush()).await;
-                });
-                *handle_guard = Some(h);
-                return;
-            }
+            let h = tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                let _ = tauri::async_runtime::spawn_blocking(move || store.flush()).await;
+            });
+            *handle_guard = Some(h);
         }
-        self.flush();
     }
 }

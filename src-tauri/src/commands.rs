@@ -158,19 +158,20 @@ pub async fn library_add_folder(
         if !obj.get("folders").map(|v| v.is_array()).unwrap_or(false) {
             obj.insert("folders".to_string(), json!([]));
         }
-        let arr = obj.get_mut("folders").unwrap().as_array_mut().unwrap();
-        let mut set: HashSet<String> = arr
-            .iter()
-            .filter_map(|v| v.as_str().map(|x| x.to_string()))
-            .collect();
-        for fp in paths {
-            let p_str = fp
-                .into_path()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_default();
-            if !p_str.is_empty() && set.insert(p_str.clone()) {
-                arr.push(json!(p_str));
-                added += 1;
+        if let Some(arr) = obj.get_mut("folders").and_then(|v| v.as_array_mut()) {
+            let mut set: HashSet<String> = arr
+                .iter()
+                .filter_map(|v| v.as_str().map(|x| x.to_string()))
+                .collect();
+            for fp in paths {
+                let p_str = fp
+                    .into_path()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                if !p_str.is_empty() && set.insert(p_str.clone()) {
+                    arr.push(json!(p_str));
+                    added += 1;
+                }
             }
         }
     });
@@ -387,8 +388,12 @@ pub fn win_close(app: AppHandle) {
 }
 
 #[tauri::command]
-pub fn ab_status(app: AppHandle, state: State<'_, AppState>) -> Value {
-    state.transcode.status(&app, &state.ab_cache_dir)
+pub async fn ab_status(app: AppHandle, state: State<'_, AppState>) -> Result<Value, String> {
+    let transcode = state.transcode.clone();
+    let ab_dir = state.ab_cache_dir.clone();
+    tokio::task::spawn_blocking(move || transcode.status(&app, &ab_dir))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -425,8 +430,11 @@ pub async fn ab_clear(state: State<'_, AppState>) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub fn ytdl_status(app: AppHandle, state: State<'_, AppState>) -> Value {
-    state.ytdl.status(&app)
+pub async fn ytdl_status(app: AppHandle, state: State<'_, AppState>) -> Result<Value, String> {
+    let ytdl = state.ytdl.clone();
+    tokio::task::spawn_blocking(move || ytdl.status(&app))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -487,9 +495,10 @@ pub async fn ytdl_download(
                 if !obj.get("folders").map(|v| v.is_array()).unwrap_or(false) {
                     obj.insert("folders".to_string(), json!([]));
                 }
-                let arr = obj.get_mut("folders").unwrap().as_array_mut().unwrap();
-                if !arr.iter().any(|x| x.as_str() == Some(&target_str)) {
-                    arr.push(json!(target_str));
+                if let Some(arr) = obj.get_mut("folders").and_then(|v| v.as_array_mut()) {
+                    if !arr.iter().any(|x| x.as_str() == Some(&target_str)) {
+                        arr.push(json!(target_str));
+                    }
                 }
             }
         });
@@ -541,13 +550,13 @@ pub fn gdrive_save_url(state: State<'_, AppState>, url: String) -> Value {
             obj.insert("gdriveFolderUrls".to_string(), json!([]));
         }
         if !url.is_empty() {
-            let arr = obj
+            if let Some(arr) = obj
                 .get_mut("gdriveFolderUrls")
-                .unwrap()
-                .as_array_mut()
-                .unwrap();
-            if !arr.iter().any(|x| x.as_str() == Some(&url)) {
-                arr.push(json!(url));
+                .and_then(|v| v.as_array_mut())
+            {
+                if !arr.iter().any(|x| x.as_str() == Some(&url)) {
+                    arr.push(json!(url));
+                }
             }
         }
     });
@@ -576,13 +585,13 @@ pub fn gdrive_add_url(state: State<'_, AppState>, url: String) -> Value {
                 .unwrap_or_default();
             obj.insert("gdriveFolderUrls".to_string(), Value::Array(prev));
         }
-        let arr = obj
+        if let Some(arr) = obj
             .get_mut("gdriveFolderUrls")
-            .unwrap()
-            .as_array_mut()
-            .unwrap();
-        if !arr.iter().any(|x| x.as_str() == Some(&clean)) {
-            arr.push(json!(clean));
+            .and_then(|v| v.as_array_mut())
+        {
+            if !arr.iter().any(|x| x.as_str() == Some(&clean)) {
+                arr.push(json!(clean));
+            }
         }
         let has_primary = obj
             .get("gdriveFolderUrl")
@@ -614,17 +623,18 @@ pub fn gdrive_remove_url(state: State<'_, AppState>, url: String) -> Value {
                 .unwrap_or_default();
             obj.insert("gdriveFolderUrls".to_string(), Value::Array(prev));
         }
-        let arr = obj
+        let first = if let Some(arr) = obj
             .get_mut("gdriveFolderUrls")
-            .unwrap()
-            .as_array_mut()
-            .unwrap();
-        arr.retain(|x| x.as_str() != Some(&url));
-        let first = arr
-            .first()
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
+            .and_then(|v| v.as_array_mut())
+        {
+            arr.retain(|x| x.as_str() != Some(&url));
+            arr.first()
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string()
+        } else {
+            String::new()
+        };
         if obj.get("gdriveFolderUrl").and_then(|v| v.as_str()) == Some(&url) {
             obj.insert("gdriveFolderUrl".to_string(), json!(first));
         }
@@ -668,13 +678,13 @@ pub async fn gdrive_sync(
             {
                 obj.insert("gdriveFolderUrls".to_string(), json!([]));
             }
-            let arr = obj
+            if let Some(arr) = obj
                 .get_mut("gdriveFolderUrls")
-                .unwrap()
-                .as_array_mut()
-                .unwrap();
-            if !arr.iter().any(|x| x.as_str() == Some(&u)) {
-                arr.push(json!(u));
+                .and_then(|v| v.as_array_mut())
+            {
+                if !arr.iter().any(|x| x.as_str() == Some(&u)) {
+                    arr.push(json!(u));
+                }
             }
             obj.insert("gdriveFolderUrl".to_string(), json!(u));
         });
@@ -698,8 +708,13 @@ pub fn gdrive_open_folder(app: AppHandle, state: State<'_, AppState>, folder_typ
 }
 
 #[tauri::command]
-pub fn gdrive_prefetch(state: State<'_, AppState>, file_id: String, path: String) {
+pub async fn gdrive_prefetch(
+    state: State<'_, AppState>,
+    file_id: String,
+    path: String,
+) -> Result<(), String> {
     state.gdrive.prefetch(&file_id, &path);
+    Ok(())
 }
 
 #[tauri::command]
@@ -720,7 +735,7 @@ pub async fn lyrics_get(state: State<'_, AppState>, payload: Value) -> Result<Va
     let Some(track) = lib.get("tracks").and_then(|m| m.get(id)).cloned() else {
         return Ok(json!({ "found": false }));
     };
-    if query.is_none() {
+    if !online && query.is_none() {
         if let Some(by_lang) = track
             .get("custom")
             .and_then(|c| c.get("lyrics"))
@@ -751,15 +766,17 @@ pub fn lyrics_save_manual(state: State<'_, AppState>, payload: Value) -> Value {
             if !t.get("custom").map(|v| v.is_object()).unwrap_or(false) {
                 t.insert("custom".to_string(), json!({}));
             }
-            let c = t.get_mut("custom").unwrap().as_object_mut().unwrap();
-            if !c.get("lyrics").map(|v| v.is_object()).unwrap_or(false) {
-                c.insert("lyrics".to_string(), json!({}));
-            }
-            let lyr = c.get_mut("lyrics").unwrap().as_object_mut().unwrap();
-            if !text.trim().is_empty() {
-                lyr.insert(lang.to_string(), json!(text));
-            } else {
-                lyr.remove(lang);
+            if let Some(c) = t.get_mut("custom").and_then(|v| v.as_object_mut()) {
+                if !c.get("lyrics").map(|v| v.is_object()).unwrap_or(false) {
+                    c.insert("lyrics".to_string(), json!({}));
+                }
+                if let Some(lyr) = c.get_mut("lyrics").and_then(|v| v.as_object_mut()) {
+                    if !text.trim().is_empty() {
+                        lyr.insert(lang.to_string(), json!(text));
+                    } else {
+                        lyr.remove(lang);
+                    }
+                }
             }
         }
     });
@@ -844,14 +861,15 @@ pub fn playlist_add_tracks(state: State<'_, AppState>, id: String, ids: Vec<Stri
             if !p.get("trackIds").map(|v| v.is_array()).unwrap_or(false) {
                 p.insert("trackIds".to_string(), json!([]));
             }
-            let arr = p.get_mut("trackIds").unwrap().as_array_mut().unwrap();
-            let mut set: HashSet<String> = arr
-                .iter()
-                .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                .collect();
-            for tid in ids {
-                if set.insert(tid.clone()) {
-                    arr.push(json!(tid));
+            if let Some(arr) = p.get_mut("trackIds").and_then(|v| v.as_array_mut()) {
+                let mut set: HashSet<String> = arr
+                    .iter()
+                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                    .collect();
+                for tid in ids {
+                    if set.insert(tid.clone()) {
+                        arr.push(json!(tid));
+                    }
                 }
             }
             out = Value::Object(p.clone());
@@ -1034,7 +1052,8 @@ pub fn win_mini_menu(app: AppHandle, state: State<'_, AppState>, open: bool) {
 }
 
 #[tauri::command]
-pub fn win_enter_island(app: AppHandle, state: State<'_, AppState>, _origin: Option<Origin>) {
+pub fn win_enter_island(app: AppHandle, state: State<'_, AppState>, origin: Option<Origin>) {
+    let _ = origin;
     state.win_ctrl.enter_island(&app);
 }
 
@@ -1068,6 +1087,11 @@ pub async fn remote_toggle(app: AppHandle, state: State<'_, AppState>) -> Result
     if state.remote.is_running() {
         state.remote.stop().await;
     } else {
+        let remote_port: u16 = std::env::var("ARMUSE_REMOTE_PORT")
+            .ok()
+            .and_then(|v| v.trim().parse::<u16>().ok())
+            .filter(|&p| p > 0)
+            .unwrap_or(4000);
         let ctx = RemoteContext {
             app,
             library: state.library.clone(),
@@ -1078,9 +1102,9 @@ pub async fn remote_toggle(app: AppHandle, state: State<'_, AppState>) -> Result
             lyrics_cache_dir: state.lyrics_cache_dir.clone(),
             gdrive: state.gdrive.clone(),
             ytdl: state.ytdl.clone(),
-            port: 4000,
+            port: remote_port,
         };
-        let _ = state.remote.start(ctx, 4000).await;
+        let _ = state.remote.start(ctx, remote_port).await;
     }
     Ok(state.remote.status_with_qr())
 }

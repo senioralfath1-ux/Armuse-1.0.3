@@ -989,7 +989,7 @@ dialog::backdrop { background: rgba(9, 13, 19, .62); backdrop-filter: blur(3px);
 .npov { position: fixed; inset: 0; bottom: var(--player-h); z-index: 30; background: var(--bg);
   display: none;
   transform: translateY(14px); opacity: 0; pointer-events: none; transition: opacity .22s, transform .26s var(--ease); }
-.npov.open { display: flex; opacity: 1; transform: none; pointer-events: auto; }
+.npov.open { display: flex; flex-direction: column; opacity: 1; transform: none; pointer-events: auto; }
 body.mini-mode .npov,
 body.island-mode .npov {
   display: none !important;
@@ -997,8 +997,8 @@ body.island-mode .npov {
   visibility: hidden !important;
   pointer-events: none !important;
 }
-.npov-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 28px; }
-.npov-body { display: grid; grid-template-columns: minmax(280px, 420px) minmax(340px, 1fr); gap: 48px; height: calc(100% - 60px); padding: 0 48px 32px; min-height: 0; }
+.npov-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 28px; flex: none; }
+.npov-body { display: grid; grid-template-columns: minmax(280px, 420px) minmax(340px, 1fr); gap: 48px; flex: 1; height: auto; padding: 0 48px 32px; min-height: 0; }
 .npov-art { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; min-height: 0; }
 .npov-cover { width: min(360px, 80%); aspect-ratio: 1; border-radius: 10px; overflow: hidden; background: var(--surface); box-shadow: 0 30px 70px rgba(0, 0, 0, .5); font-size: 22px; }
 .npov-viz { width: min(360px, 80%); height: 46px; margin-top: 18px; display: block; }

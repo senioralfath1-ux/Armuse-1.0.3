@@ -205,7 +205,7 @@ fn read_meta(
                 );
                 let out_path = covers_dir.join(&name);
                 let need_check = {
-                    let mut guard = written_covers.lock().unwrap();
+                    let mut guard = written_covers.lock().unwrap_or_else(|e| e.into_inner());
                     guard.insert(name)
                 };
                 if need_check && !out_path.exists() {

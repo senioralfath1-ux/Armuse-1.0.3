@@ -14,8 +14,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
 use tauri_plugin_opener::OpenerExt;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
@@ -51,7 +51,8 @@ pub fn parse_range(range_hdr: Option<&str>, size: u64) -> Result<Option<(u64, u6
     let Some(raw) = range_hdr else {
         return Ok(None);
     };
-    let re = Regex::new(r"bytes=(\d*)-(\d*)").unwrap();
+    static RANGE_RE: OnceLock<Regex> = OnceLock::new();
+    let re = RANGE_RE.get_or_init(|| Regex::new(r"bytes=(\d*)-(\d*)").expect("valid range regex"));
     let Some(caps) = re.captures(raw) else {
         return Ok(None);
     };
@@ -126,16 +127,19 @@ pub fn parse_ext(uri: &str) -> String {
 }
 
 pub fn parse_folder_id_from_url(url: &str) -> Option<String> {
-    let re1 = Regex::new(r"folders/([a-zA-Z0-9_-]+)").unwrap();
+    static RE1: OnceLock<Regex> = OnceLock::new();
+    let re1 = RE1.get_or_init(|| Regex::new(r"folders/([a-zA-Z0-9_-]+)").expect("valid folder regex"));
     if let Some(c) = re1.captures(url) {
         return Some(c[1].to_string());
     }
-    let re2 = Regex::new(r"id=([a-zA-Z0-9_-]+)").unwrap();
+    static RE2: OnceLock<Regex> = OnceLock::new();
+    let re2 = RE2.get_or_init(|| Regex::new(r"id=([a-zA-Z0-9_-]+)").expect("valid id regex"));
     if let Some(c) = re2.captures(url) {
         return Some(c[1].to_string());
     }
     let trimmed = url.trim();
-    let re3 = Regex::new(r"^[a-zA-Z0-9_-]{20,}$").unwrap();
+    static RE3: OnceLock<Regex> = OnceLock::new();
+    let re3 = RE3.get_or_init(|| Regex::new(r"^[a-zA-Z0-9_-]{20,}$").expect("valid bare id regex"));
     if re3.is_match(trimmed) {
         return Some(trimmed.to_string());
     }
@@ -200,7 +204,7 @@ impl ActiveDownload {
         loop {
             let notified = self.ready_notify.notified();
             {
-                let g = self.inner.lock().unwrap();
+                let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(err) = &g.error {
                     return Err(err.clone());
                 }
@@ -212,20 +216,26 @@ impl ActiveDownload {
         }
     }
 
-    async fn get_tail(&self, start: u64, end: u64) -> Bytes {
+    async fn get_tail(&self, start: u64, end: u64) -> Option<Bytes> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
         loop {
             let notified = self.tail_notify.notified();
             {
-                let g = self.inner.lock().unwrap();
+                let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(buf) = &g.tail_buffer {
                     let offset = start.saturating_sub(g.tail_start) as usize;
                     let end_off = ((end.saturating_sub(g.tail_start)) + 1) as usize;
                     let s = offset.min(buf.len());
                     let e = end_off.min(buf.len()).max(s);
-                    return buf.slice(s..e);
+                    return Some(buf.slice(s..e));
+                }
+                if g.error.is_some() || g.is_done || g.tail_start == 0 {
+                    return None;
                 }
             }
-            notified.await;
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                return None;
+            }
         }
     }
 
@@ -238,7 +248,7 @@ impl ActiveDownload {
                 }
                 let notified = ad.data_notify.notified();
                 {
-                    let g = ad.inner.lock().unwrap();
+                    let g = ad.inner.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(err) = &g.error {
                         return Some((
                             Err(std::io::Error::new(
@@ -603,7 +613,7 @@ impl GdriveManager {
 
     fn get_or_create_active_download(&self, file_id: &str, ext: &str) -> Arc<ActiveDownload> {
         {
-            let guard = self.active_downloads.read().unwrap();
+            let guard = self.active_downloads.read().unwrap_or_else(|e| e.into_inner());
             if let Some(ad) = guard.get(file_id) {
                 return ad.clone();
             }
@@ -611,7 +621,7 @@ impl GdriveManager {
         let known_size = self
             .known_sizes
             .read()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .get(file_id)
             .copied()
             .unwrap_or(0);
@@ -622,7 +632,7 @@ impl GdriveManager {
             known_size,
         ));
         let start_new = {
-            let mut guard = self.active_downloads.write().unwrap();
+            let mut guard = self.active_downloads.write().unwrap_or_else(|e| e.into_inner());
             if let Some(existing) = guard.get(file_id) {
                 return existing.clone();
             }
@@ -633,7 +643,7 @@ impl GdriveManager {
             let mgr = self.clone();
             let ad_c = ad.clone();
             let ext_s = ext.to_string();
-            tokio::spawn(async move {
+            tauri::async_runtime::spawn(async move {
                 mgr.run_download_task(ad_c, &ext_s).await;
             });
         }
@@ -647,16 +657,16 @@ impl GdriveManager {
         );
         let needs_tail = matches!(ext, ".wav" | ".m4a" | ".aac");
 
-        let initial_tail_start = ad.inner.lock().unwrap().tail_start;
-        let initial_total = ad.inner.lock().unwrap().total_size;
+        let initial_tail_start = ad.inner.lock().unwrap_or_else(|e| e.into_inner()).tail_start;
+        let initial_total = ad.inner.lock().unwrap_or_else(|e| e.into_inner()).total_size;
         if needs_tail && initial_total > TAIL_BYTES && initial_tail_start > 0 {
             let client = self.client.clone();
             let url_c = stream_url.clone();
             let ad_c = ad.clone();
-            tokio::spawn(async move {
+            tauri::async_runtime::spawn(async move {
                 let bytes = fetch_tail_bytes(&client, &url_c, initial_tail_start, initial_total - 1).await;
                 {
-                    let mut g = ad_c.inner.lock().unwrap();
+                    let mut g = ad_c.inner.lock().unwrap_or_else(|e| e.into_inner());
                     g.tail_buffer = Some(bytes);
                 }
                 ad_c.tail_notify.notify_waiters();
@@ -702,7 +712,7 @@ impl GdriveManager {
         }
 
         let spawn_late_tail = {
-            let mut g = ad.inner.lock().unwrap();
+            let mut g = ad.inner.lock().unwrap_or_else(|e| e.into_inner());
             if total > 0 {
                 g.total_size = total;
             }
@@ -720,10 +730,10 @@ impl GdriveManager {
             let url_c = stream_url.clone();
             let ad_c = ad.clone();
             let ts = spawn_late_tail.1;
-            tokio::spawn(async move {
+            tauri::async_runtime::spawn(async move {
                 let bytes = fetch_tail_bytes(&client, &url_c, ts, total - 1).await;
                 {
-                    let mut g = ad_c.inner.lock().unwrap();
+                    let mut g = ad_c.inner.lock().unwrap_or_else(|e| e.into_inner());
                     g.tail_buffer = Some(bytes);
                 }
                 ad_c.tail_notify.notify_waiters();
@@ -748,7 +758,7 @@ impl GdriveManager {
                         return;
                     }
                     {
-                        let mut g = ad.inner.lock().unwrap();
+                        let mut g = ad.inner.lock().unwrap_or_else(|e| e.into_inner());
                         let prev = g.bytes_downloaded;
                         let new_total = prev + chunk.len() as u64;
                         g.bytes_downloaded = new_total;
@@ -781,7 +791,7 @@ impl GdriveManager {
                 let _ = fs::rename(&ad.tmp_path, &ad.final_path);
             }
             {
-                let mut g = ad.inner.lock().unwrap();
+                let mut g = ad.inner.lock().unwrap_or_else(|e| e.into_inner());
                 g.is_done = true;
                 g.initial_chunks.clear();
                 g.tail_buffer = None;
@@ -789,21 +799,21 @@ impl GdriveManager {
             self.touch_cache(&ad.file_id);
             self.evict_if_needed(None);
         } else {
-            let mut g = ad.inner.lock().unwrap();
+            let mut g = ad.inner.lock().unwrap_or_else(|e| e.into_inner());
             g.is_done = true;
         }
         ad.data_notify.notify_waiters();
-        self.active_downloads.write().unwrap().remove(&ad.file_id);
+        self.active_downloads.write().unwrap_or_else(|e| e.into_inner()).remove(&ad.file_id);
     }
 
     fn fail_download(&self, ad: &Arc<ActiveDownload>, err: String) {
         {
-            let mut g = ad.inner.lock().unwrap();
+            let mut g = ad.inner.lock().unwrap_or_else(|e| e.into_inner());
             g.error = Some(err);
         }
         ad.ready_notify.notify_waiters();
         ad.data_notify.notify_waiters();
-        self.active_downloads.write().unwrap().remove(&ad.file_id);
+        self.active_downloads.write().unwrap_or_else(|e| e.into_inner()).remove(&ad.file_id);
         let _ = fs::remove_file(&ad.tmp_path);
     }
 
@@ -822,9 +832,9 @@ impl GdriveManager {
         if self.get_cached_path(file_id).is_some() {
             return json!({ "cached": true, "progress": 1.0, "isDone": true });
         }
-        let guard = self.active_downloads.read().unwrap();
+        let guard = self.active_downloads.read().unwrap_or_else(|e| e.into_inner());
         if let Some(ad) = guard.get(file_id) {
-            let g = ad.inner.lock().unwrap();
+            let g = ad.inner.lock().unwrap_or_else(|e| e.into_inner());
             if g.is_done {
                 return json!({ "cached": true, "progress": 1.0, "isDone": true });
             }
@@ -849,6 +859,7 @@ impl GdriveManager {
             return (StatusCode::NOT_FOUND, "Not found").into_response();
         };
         let ext = parse_ext(file_url);
+        let needs_tail = matches!(ext.as_str(), ".wav" | ".m4a" | ".aac");
         let mime_type = mime_for_ext(&ext).unwrap_or("audio/flac");
 
         if let Some(cached_path) = self.get_cached_path(&file_id) {
@@ -873,7 +884,7 @@ impl GdriveManager {
                     .header(header::CONTENT_RANGE, format!("bytes */{total_size}"))
                     .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
                     .body(Body::empty())
-                    .unwrap();
+                    .unwrap_or_else(|_| StatusCode::RANGE_NOT_SATISFIABLE.into_response());
             }
         };
 
@@ -881,14 +892,12 @@ impl GdriveManager {
         let mut headers = HeaderMap::new();
         headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime_type));
         headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-        headers.insert(
-            header::CONTENT_RANGE,
-            HeaderValue::from_str(&format!("bytes {start}-{end}/{total_size}")).unwrap(),
-        );
-        headers.insert(
-            header::CONTENT_LENGTH,
-            HeaderValue::from_str(&len.to_string()).unwrap(),
-        );
+        if let Ok(v) = HeaderValue::from_str(&format!("bytes {start}-{end}/{total_size}")) {
+            headers.insert(header::CONTENT_RANGE, v);
+        }
+        if let Ok(v) = HeaderValue::from_str(&len.to_string()) {
+            headers.insert(header::CONTENT_LENGTH, v);
+        }
         headers.insert(
             header::ACCESS_CONTROL_ALLOW_ORIGIN,
             HeaderValue::from_static("*"),
@@ -901,15 +910,18 @@ impl GdriveManager {
             return (StatusCode::PARTIAL_CONTENT, headers, body).into_response();
         }
 
-        // 2. Tail metadata buffer
-        if tail_start > 0 && start >= tail_start {
-            let tail_data = ad.get_tail(start, end).await;
-            return (StatusCode::PARTIAL_CONTENT, headers, Body::from(tail_data)).into_response();
+        // 2. Tail metadata buffer (only for formats where metadata lives at EOF)
+        if needs_tail && tail_start > 0 && start >= tail_start {
+            if let Some(tail_data) = ad.get_tail(start, end).await {
+                if !tail_data.is_empty() && tail_data.len() as u64 == len {
+                    return (StatusCode::PARTIAL_CONTENT, headers, Body::from(tail_data)).into_response();
+                }
+            }
         }
 
         // 3. Fully downloaded or already on disk
         let (is_done, bytes_dl) = {
-            let g = ad.inner.lock().unwrap();
+            let g = ad.inner.lock().unwrap_or_else(|e| e.into_inner());
             (g.is_done, g.bytes_downloaded)
         };
         if is_done || ad.final_path.exists() {
@@ -1149,7 +1161,9 @@ impl GdriveManager {
             .unwrap_or_default();
         let tracks_count = tracks_arr.len();
 
-        let re_prefix_num = Regex::new(r"^\d+[\s_-]*").unwrap();
+        static RE_PREFIX_NUM: OnceLock<Regex> = OnceLock::new();
+        let re_prefix_num = RE_PREFIX_NUM
+            .get_or_init(|| Regex::new(r"^\d+[\s_-]*").expect("valid prefix regex"));
         self.library.update(|lib| {
             let Some(map) = lib.get_mut("tracks").and_then(|v| v.as_object_mut()) else {
                 return;
@@ -1342,7 +1356,7 @@ pub async fn serve_local_file_range(
                 .header(header::CONTENT_RANGE, format!("bytes */{size}"))
                 .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
                 .body(Body::empty())
-                .unwrap());
+                .unwrap_or_else(|_| StatusCode::RANGE_NOT_SATISFIABLE.into_response()));
         }
     };
 
@@ -1358,20 +1372,18 @@ pub async fn serve_local_file_range(
         .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
     headers.insert(header::CONTENT_TYPE, ct);
     headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    headers.insert(
-        header::CONTENT_LENGTH,
-        HeaderValue::from_str(&len.to_string()).unwrap(),
-    );
+    if let Ok(v) = HeaderValue::from_str(&len.to_string()) {
+        headers.insert(header::CONTENT_LENGTH, v);
+    }
     headers.insert(
         header::ACCESS_CONTROL_ALLOW_ORIGIN,
         HeaderValue::from_static("*"),
     );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     if is_partial {
-        headers.insert(
-            header::CONTENT_RANGE,
-            HeaderValue::from_str(&format!("bytes {start}-{end}/{size}")).unwrap(),
-        );
+        if let Ok(v) = HeaderValue::from_str(&format!("bytes {start}-{end}/{size}")) {
+            headers.insert(header::CONTENT_RANGE, v);
+        }
     }
 
     let status = if is_partial {

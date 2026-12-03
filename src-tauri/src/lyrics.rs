@@ -132,7 +132,19 @@ fn cache_file(dir: &Path, track: &Value, custom_query: Option<&str>) -> PathBuf 
     } else {
         key
     };
-    dir.join(format!("{name}.json"))
+    let safe_name = if name.chars().count() > 64 || name.len() > 80 {
+        let prefix: String = name.chars().take(40).collect();
+        let prefix = prefix.trim_end_matches(['-', '_']);
+        let hash: String = crate::scanner::sha1_hex(name.as_bytes()).chars().take(16).collect();
+        if prefix.is_empty() {
+            format!("track-{hash}")
+        } else {
+            format!("{prefix}-{hash}")
+        }
+    } else {
+        name
+    };
+    dir.join(format!("{safe_name}.json"))
 }
 
 async fn get_cached(dir: &Path, track: &Value, custom_query: Option<&str>) -> Option<Value> {
@@ -452,5 +464,25 @@ mod tests {
         assert_eq!(clean_title("01 - Yoasobi - Idol (Official Video).mp3"), "Yoasobi - Idol");
         assert_eq!(clean_title("Song Name (feat. Someone)"), "Song Name");
         assert_eq!(slug("Café & Tea!"), "cafetea");
+    }
+
+    #[test]
+    fn test_long_japanese_cache_file_shortened() {
+        let dir = Path::new("cache_dir");
+        let track1 = json!({
+            "artist": "25時、ナイトコードで。×鏡音リン×鏡音レン",
+            "title": "あの夏が飽和する。－ 25時、ナイトコードで。×鏡音リン×鏡音レン [プロセカ Color Coded Lyrics 歌詞] Long Edition Part 1"
+        });
+        let track2 = json!({
+            "artist": "25時、ナイトコードで。×鏡音リン×鏡音レン",
+            "title": "あの夏が飽和する。－ 25時、ナイトコードで。×鏡音リン×鏡音レン [プロセカ Color Coded Lyrics 歌詞] Long Edition Part 2"
+        });
+        let p1 = cache_file(dir, &track1, None);
+        let p2 = cache_file(dir, &track2, None);
+        let fname1 = p1.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        assert!(fname1.ends_with(".json"));
+        assert!(fname1.chars().count() <= 64, "filename too long: {fname1}");
+        assert!(fname1.len() <= 200, "filename byte length too long: {}", fname1.len());
+        assert_ne!(p1, p2);
     }
 }

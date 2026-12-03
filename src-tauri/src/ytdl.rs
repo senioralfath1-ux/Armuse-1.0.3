@@ -160,7 +160,7 @@ impl YtdlManager {
     }
 
     pub fn cancel(&self) -> bool {
-        let mut guard = self.active_pid.lock().unwrap();
+        let mut guard = self.active_pid.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(pid) = guard.take() {
             self.cancelled.store(true, Ordering::SeqCst);
             kill_tree(pid);
@@ -316,7 +316,7 @@ impl YtdlManager {
             Err(e) => return json!({ "ok": false, "error": e.to_string() }),
         };
         if let Some(pid) = child.id() {
-            *self.active_pid.lock().unwrap() = Some(pid);
+            *self.active_pid.lock().unwrap_or_else(|e| e.into_inner()) = Some(pid);
         }
 
         let stdout = child.stdout.take();
@@ -327,14 +327,17 @@ impl YtdlManager {
         let on_prog = Arc::new(on_progress);
         let prog_c = on_prog.clone();
 
-        let out_task = tokio::spawn(async move {
+        let out_task = tauri::async_runtime::spawn(async move {
             let Some(out) = stdout else { return };
             let mut lines = BufReader::new(out).lines();
-            let re_pct = Regex::new(
+            let Ok(re_pct) = Regex::new(
                 r"(?i)\[download\]\s+([\d.]+)%\s+of\s+([^\s]+)\s+at\s+([^\s]+)\s+ETA\s+([^\s]+)",
-            )
-            .unwrap();
-            let re_dest = Regex::new(r"(?i)Destination:\s*(.+)$").unwrap();
+            ) else {
+                return;
+            };
+            let Ok(re_dest) = Regex::new(r"(?i)Destination:\s*(.+)$") else {
+                return;
+            };
             while let Ok(Some(line)) = lines.next_line().await {
                 if let Some(m) = re_pct.captures(&line) {
                     let pct = m
@@ -357,7 +360,10 @@ impl YtdlManager {
                 }
                 if line.contains("[ExtractAudio]") {
                     if let Some(m) = re_dest.captures(&line) {
-                        *cap_c.lock().unwrap() = Some(m.get(1).unwrap().as_str().trim().to_string());
+                        if let Some(cap1) = m.get(1) {
+                            *cap_c.lock().unwrap_or_else(|e| e.into_inner()) =
+                                Some(cap1.as_str().trim().to_string());
+                        }
                     }
                     prog_c(json!({
                         "stage": "converting",
@@ -372,16 +378,18 @@ impl YtdlManager {
                     }));
                 } else if line.contains("Destination:") {
                     if let Some(m) = re_dest.captures(&line) {
-                        let mut g = cap_c.lock().unwrap();
-                        if g.is_none() {
-                            *g = Some(m.get(1).unwrap().as_str().trim().to_string());
+                        if let Some(cap1) = m.get(1) {
+                            let mut g = cap_c.lock().unwrap_or_else(|e| e.into_inner());
+                            if g.is_none() {
+                                *g = Some(cap1.as_str().trim().to_string());
+                            }
                         }
                     }
                 }
             }
         });
 
-        let err_task = tokio::spawn(async move {
+        let err_task = tauri::async_runtime::spawn(async move {
             let Some(err) = stderr else {
                 return String::new();
             };
@@ -397,7 +405,7 @@ impl YtdlManager {
         let status = child.wait().await;
         let _ = out_task.await;
         let stderr_buf = err_task.await.unwrap_or_default();
-        *self.active_pid.lock().unwrap() = None;
+        *self.active_pid.lock().unwrap_or_else(|e| e.into_inner()) = None;
 
         if self.cancelled.load(Ordering::SeqCst) {
             return json!({ "ok": false, "cancelled": true, "error": "Unduhan dibatalkan." });
@@ -412,7 +420,7 @@ impl YtdlManager {
             });
         }
 
-        let mut final_path = captured_file.lock().unwrap().clone();
+        let mut final_path = captured_file.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let ext_suffix = format!(".{audio_fmt}");
         if let Some(fp) = &final_path {
             if !fp.to_lowercase().ends_with(&ext_suffix) {

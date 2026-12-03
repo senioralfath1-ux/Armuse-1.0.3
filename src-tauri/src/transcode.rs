@@ -178,7 +178,7 @@ impl ActiveJob {
     }
     fn cancel(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
-        let pids = self.pids.lock().unwrap().clone();
+        let pids = self.pids.lock().unwrap_or_else(|e| e.into_inner()).clone();
         for pid in pids {
             kill_pid(pid);
         }
@@ -210,7 +210,7 @@ impl TranscodeManager {
     }
 
     pub fn cancel(&self) -> bool {
-        let guard = self.active.lock().unwrap();
+        let guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(job) = guard.as_ref() {
             job.cancel();
             true
@@ -286,7 +286,7 @@ impl TranscodeManager {
         self.cancel();
         let mine = Arc::new(ActiveJob::new());
         {
-            let mut guard = self.active.lock().unwrap();
+            let mut guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
             *guard = Some(mine.clone());
         }
 
@@ -294,7 +294,7 @@ impl TranscodeManager {
             .run_prepare(app, &ff.path, track, preset, cache_dir, &mine)
             .await;
 
-        let mut guard = self.active.lock().unwrap();
+        let mut guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
         if guard.as_ref().map(|g| Arc::ptr_eq(g, &mine)).unwrap_or(false) {
             *guard = None;
         }
@@ -493,7 +493,7 @@ async fn run_ffmpeg_progress(
         Err(e) => return Ok((-1, e.to_string())),
     };
     if let Some(pid) = child.id() {
-        job.pids.lock().unwrap().push(pid);
+        job.pids.lock().unwrap_or_else(|e| e.into_inner()).push(pid);
     }
 
     let stdout = child.stdout.take();
@@ -501,25 +501,26 @@ async fn run_ffmpeg_progress(
 
     let app_c = app.clone();
     let tid = track_id.to_string();
-    let out_task = tokio::spawn(async move {
+    let out_task = tauri::async_runtime::spawn(async move {
         let Some(out) = stdout else { return };
         let mut lines = BufReader::new(out).lines();
-        let re = Regex::new(r"out_time_(?:us|ms)=(\d+)").unwrap();
-        while let Ok(Some(line)) = lines.next_line().await {
-            if let Some(cap) = re.captures(&line) {
-                if let (Some(m), true) = (cap.get(1), duration > 0.0) {
-                    if let Ok(us) = m.as_str().parse::<f64>() {
-                        let pct = ((us / 1_000_000.0 / duration) * 100.0)
-                            .round()
-                            .clamp(0.0, 99.0) as u32;
-                        let _ = app_c.emit("ab:progress", json!({ "id": tid, "pct": pct }));
+        if let Ok(re) = Regex::new(r"out_time_(?:us|ms)=(\d+)") {
+            while let Ok(Some(line)) = lines.next_line().await {
+                if let Some(cap) = re.captures(&line) {
+                    if let (Some(m), true) = (cap.get(1), duration > 0.0) {
+                        if let Ok(us) = m.as_str().parse::<f64>() {
+                            let pct = ((us / 1_000_000.0 / duration) * 100.0)
+                                .round()
+                                .clamp(0.0, 99.0) as u32;
+                            let _ = app_c.emit("ab:progress", json!({ "id": tid, "pct": pct }));
+                        }
                     }
                 }
             }
         }
     });
 
-    let err_task = tokio::spawn(async move {
+    let err_task = tauri::async_runtime::spawn(async move {
         let Some(err) = stderr else {
             return String::new();
         };
@@ -572,7 +573,7 @@ async fn mean_volume(bin: &str, file: &str, job: &Arc<ActiveJob>) -> Option<f64>
 
     let child = cmd.spawn().ok()?;
     if let Some(pid) = child.id() {
-        job.pids.lock().unwrap().push(pid);
+        job.pids.lock().unwrap_or_else(|e| e.into_inner()).push(pid);
     }
     let out = child.wait_with_output().await.ok()?;
     let stderr = String::from_utf8_lossy(&out.stderr);
