@@ -392,7 +392,7 @@ async fn api_status(AxumState(ctx): AxumState<RemoteContext>) -> Response {
             "port": ctx.port,
             "primaryUrl": primary_url,
             "trackCount": count,
-            "version": "1.1.1-rust"
+            "version": "1.1.0-rust"
         }),
     )
 }
